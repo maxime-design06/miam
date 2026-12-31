@@ -1,19 +1,14 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
-import { Clock, Users, ChefHat, Pencil } from "lucide-react";
+import { ChefHat, Pencil } from "lucide-react";
 import { ExternalLink } from "lucide-react";
 import { getRecipeBySlug, isLoggedIn } from "@/lib/recipes";
 import { getWeeklyEntryForRecipe } from "@/lib/weekly";
 import { WeeklyToggleButton } from "@/components/WeeklyToggleButton";
 import { SiteHeader } from "@/components/SiteHeader";
+import { RecipeBody } from "@/components/RecipeBody";
 import { accentBg, accentIconColor, categoryIcon } from "@/components/RecipeCard";
 import type { Recipe } from "@/types/recipe";
-
-function formatQuantity(quantity: number | null, unit: string | null, name: string) {
-  if (quantity === null) return name;
-  const unitLabel = unit ? ` ${unit}` : "";
-  return `${quantity}${unitLabel} de ${name}`;
-}
 
 export default async function RecipePage({
   params,
@@ -108,69 +103,12 @@ export default async function RecipePage({
         </a>
       )}
 
-      {/* Informations pratiques */}
-      <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-foreground mb-10 bg-surface rounded-2xl p-4">
-        <span className="flex items-center gap-1.5">
-          <Clock className="w-4 h-4 text-muted" />
-          {totalTime} min
-        </span>
-        <span className="flex items-center gap-1.5">
-          <Users className="w-4 h-4 text-muted" />
-          {recipe.servings} pers.
-        </span>
-        <span className="capitalize">{recipe.difficulty}</span>
-      </div>
-
-      {recipe.sections.map((section, index) => (
-        <div key={section.id ?? index} className="mb-10">
-          {section.title && (
-            <h2 className="font-heading font-bold text-base text-papaya mb-4">
-              {section.title}
-            </h2>
-          )}
-          <div className="grid md:grid-cols-[1fr_1.6fr] gap-10">
-            {/* Ingrédients */}
-            <section>
-              <h3 className="font-heading font-bold text-lg text-foreground mb-4">
-                Ingrédients
-              </h3>
-              {section.ingredients.length === 0 ? (
-                <p className="text-muted text-sm">Aucun ingrédient renseigné.</p>
-              ) : (
-                <ul className="space-y-2 text-sm text-foreground">
-                  {section.ingredients.map((ingredient) => (
-                    <li key={ingredient.id} className="flex items-start gap-2">
-                      <span className="w-1.5 h-1.5 rounded-full bg-leaf mt-1.5 shrink-0" />
-                      {formatQuantity(ingredient.quantity, ingredient.unit, ingredient.name)}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-
-            {/* Étapes */}
-            <section>
-              <h3 className="font-heading font-bold text-lg text-foreground mb-4">
-                Préparation
-              </h3>
-              {section.steps.length === 0 ? (
-                <p className="text-muted text-sm">Aucune étape renseignée.</p>
-              ) : (
-                <ol className="space-y-4">
-                  {section.steps.map((step) => (
-                    <li key={step.id} className="flex gap-3 text-sm text-foreground">
-                      <span className="font-heading font-bold text-papaya shrink-0">
-                        {step.stepNumber}
-                      </span>
-                      <p>{step.description}</p>
-                    </li>
-                  ))}
-                </ol>
-              )}
-            </section>
-          </div>
-        </div>
-      ))}
+      <RecipeBody
+        totalTime={totalTime}
+        servings={recipe.servings}
+        difficulty={recipe.difficulty}
+        sections={recipe.sections}
+      />
 
       {/* Conseils */}
       {recipe.tips.length > 0 && (
