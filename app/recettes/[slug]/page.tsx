@@ -1,20 +1,13 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
-import { Clock, Users, ChefHat, Soup, Cake, Salad, Pencil } from "lucide-react";
+import { Clock, Users, ChefHat, Pencil } from "lucide-react";
 import { ExternalLink } from "lucide-react";
 import { getRecipeBySlug, isLoggedIn } from "@/lib/recipes";
 import { getWeeklyEntryForRecipe } from "@/lib/weekly";
 import { WeeklyToggleButton } from "@/components/WeeklyToggleButton";
 import { SiteHeader } from "@/components/SiteHeader";
-import { accentBg, accentIconColor } from "@/components/RecipeCard";
+import { accentBg, accentIconColor, categoryIcon } from "@/components/RecipeCard";
 import type { Recipe } from "@/types/recipe";
-
-const categoryIcon: Record<string, React.ComponentType<{ className?: string }>> = {
-  Entrées: Soup,
-  Plats: ChefHat,
-  Desserts: Cake,
-  Rapide: Salad,
-};
 
 function formatQuantity(quantity: number | null, unit: string | null, name: string) {
   if (quantity === null) return name;

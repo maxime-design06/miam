@@ -22,6 +22,9 @@ const categoryAccent: Record<string, Recipe["accentColor"]> = {
   Plats: "pulp",
   Desserts: "mango",
   Rapide: "kiwi",
+  Repas: "pulp",
+  Boissons: "leaf",
+  "Produits ménagers": "honey",
 };
 
 type RecipeRow = {
@@ -350,86 +353,10 @@ export async function getRecipeBySlug(slug: string): Promise<RecipeDetail | null
   };
 }
 
-/**
- * Récupère toutes les recettes, avec leur catégorie principale,
- * et les met dans le format utilisé par l'interface (RecipeCard, etc.)
- *
- * Fait en deux requêtes simples plutôt qu'une seule requête avec
- * une jointure imbriquée sur deux niveaux, plus fiable avec Supabase.
- */
-type TagLinkRow = {
-  recipe_id: string;
-};
+const RECIPE_COLUMNS =
+  "id, title, slug, description, image_url, prep_time_minutes, cook_time_minutes, servings, difficulty";
 
-/**
- * Récupère jusqu'à `limit` recettes portant un tag donné (par son slug).
- * Utilisée pour les suggestions de l'accueil (moment de la journée,
- * saison). Renvoie un tableau vide si aucune recette n'a ce tag —
- * dans ce cas, mieux vaut ne rien afficher que des recettes au hasard.
- */
-export async function getRecipesByTagSlug(tagSlug: string, limit: number): Promise<Recipe[]> {
-  const supabase = await createClient();
-
-  const { data: links, error: linksError } = await supabase
-    .from("recipe_tags")
-    .select("recipe_id, tags!inner ( slug )")
-    .eq("tags.slug", tagSlug);
-
-  if (linksError || !links || links.length === 0) {
-    if (linksError) console.error("Erreur lors de la recherche par tag :", linksError.message);
-    return [];
-  }
-
-  const ids = (links as unknown as TagLinkRow[]).map((link) => link.recipe_id);
-
-  const { data: rows, error } = await supabase
-    .from("recipes")
-    .select(
-      "id, title, slug, description, image_url, prep_time_minutes, cook_time_minutes, servings, difficulty"
-    )
-    .in("id", ids)
-    .order("created_at", { ascending: false })
-    .limit(limit);
-
-  if (error || !rows) {
-    if (error) console.error("Erreur lors de la récupération des recettes :", error.message);
-    return [];
-  }
-
-  const { data: categoryLinks } = await supabase
-    .from("recipe_categories")
-    .select("recipe_id, categories ( name )")
-    .in("recipe_id", rows.map((row) => row.id));
-
-  const categoryByRecipeId = new Map<string, string>();
-  for (const link of (categoryLinks as CategoryLinkRow[] | null) ?? []) {
-    const categoryEntry = Array.isArray(link.categories) ? link.categories[0] : link.categories;
-    if (categoryEntry?.name) {
-      categoryByRecipeId.set(link.recipe_id, categoryEntry.name);
-    }
-  }
-
-  return (rows as RecipeRow[]).map((row) => {
-    const category = categoryByRecipeId.get(row.id) ?? "Plats";
-    return {
-      id: row.id,
-      title: row.title,
-      slug: row.slug,
-      description: row.description ?? "",
-      imageUrl: row.image_url ?? null,
-      prepTimeMinutes: row.prep_time_minutes ?? 0,
-      cookTimeMinutes: row.cook_time_minutes ?? 0,
-      servings: row.servings ?? 1,
-      difficulty: row.difficulty ?? "facile",
-      category,
-      accentColor: categoryAccent[category] ?? "kiwi",
-    };
-  });
-}
-
-type LastEatenRow = RecipeRow & { last_eaten_at: string | null };
-
-function mapRecipeRow(row: LastEatenRow, categoryByRecipeId: Map<string, string>): Recipe {
+function mapRecipeRow(row: RecipeRow, categoryByRecipeId: Map<string, string>): Recipe {
   const category = categoryByRecipeId.get(row.id) ?? "Plats";
   return {
     id: row.id,
@@ -446,13 +373,19 @@ function mapRecipeRow(row: LastEatenRow, categoryByRecipeId: Map<string, string>
   };
 }
 
+/**
+ * Renvoie une correspondance recipe_id -> nom de catégorie, uniquement
+ * pour les recettes demandées (donc rapide même avec des milliers de recettes).
+ */
 async function getCategoryMap(supabase: SupabaseServerClient, recipeIds: string[]) {
+  const categoryByRecipeId = new Map<string, string>();
+  if (recipeIds.length === 0) return categoryByRecipeId;
+
   const { data: categoryLinks } = await supabase
     .from("recipe_categories")
     .select("recipe_id, categories ( name )")
     .in("recipe_id", recipeIds);
 
-  const categoryByRecipeId = new Map<string, string>();
   for (const link of (categoryLinks as CategoryLinkRow[] | null) ?? []) {
     const categoryEntry = Array.isArray(link.categories) ? link.categories[0] : link.categories;
     if (categoryEntry?.name) {
@@ -463,6 +396,161 @@ async function getCategoryMap(supabase: SupabaseServerClient, recipeIds: string[
 }
 
 /**
+ * Charge des recettes à partir de leurs identifiants, en conservant
+ * l'ordre des identifiants fournis.
+ */
+async function fetchRecipesInOrder(
+  supabase: SupabaseServerClient,
+  ids: string[]
+): Promise<Recipe[]> {
+  if (ids.length === 0) return [];
+
+  const { data: rows, error } = await supabase
+    .from("recipes")
+    .select(RECIPE_COLUMNS)
+    .in("id", ids);
+
+  if (error || !rows) {
+    if (error) console.error("Erreur lors de la récupération des recettes :", error.message);
+    return [];
+  }
+
+  const categoryByRecipeId = await getCategoryMap(supabase, ids);
+  const byId = new Map((rows as RecipeRow[]).map((row) => [row.id, row]));
+
+  return ids
+    .map((id) => byId.get(id))
+    .filter((row): row is RecipeRow => Boolean(row))
+    .map((row) => mapRecipeRow(row, categoryByRecipeId));
+}
+
+// ============================================================
+// Suggestions de l'accueil (idées, saison, boissons, etc.)
+// ============================================================
+
+async function recipeIdsInCategory(
+  supabase: SupabaseServerClient,
+  categorySlug: string
+): Promise<string[]> {
+  const { data, error } = await supabase
+    .from("recipe_categories")
+    .select("recipe_id, categories!inner ( slug )")
+    .eq("categories.slug", categorySlug);
+
+  if (error) {
+    console.error("Erreur lors de la recherche par catégorie :", error.message);
+    return [];
+  }
+  return (data ?? []).map((link) => link.recipe_id as string);
+}
+
+async function recipeIdsWithTag(
+  supabase: SupabaseServerClient,
+  tagSlug: string
+): Promise<string[]> {
+  const { data, error } = await supabase
+    .from("recipe_tags")
+    .select("recipe_id, tags!inner ( slug )")
+    .eq("tags.slug", tagSlug);
+
+  if (error) {
+    console.error("Erreur lors de la recherche par tag :", error.message);
+    return [];
+  }
+  return (data ?? []).map((link) => link.recipe_id as string);
+}
+
+function shuffle<T>(items: T[]): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+/**
+ * Tire au sort `limit` recettes parmi les identifiants donnés : une
+ * "idée" qui change à chaque visite est plus utile qu'une liste figée.
+ * Renvoie un tableau vide si aucune recette ne correspond.
+ */
+async function pickRandomRecipes(
+  supabase: SupabaseServerClient,
+  ids: Iterable<string>,
+  limit: number
+): Promise<Recipe[]> {
+  const picked = shuffle(Array.from(new Set(ids))).slice(0, limit);
+  return fetchRecipesInOrder(supabase, picked);
+}
+
+async function safeRecipes(label: string, fn: () => Promise<Recipe[]>): Promise<Recipe[]> {
+  try {
+    return await fn();
+  } catch (err) {
+    rethrowNextInternalError(err);
+    console.error(`Erreur inattendue (${label}) :`, err);
+    return [];
+  }
+}
+
+/** Les "repas" : catégorie Repas ou tag Repas. */
+async function mealRecipeIds(supabase: SupabaseServerClient): Promise<Set<string>> {
+  const [fromCategory, fromTag] = await Promise.all([
+    recipeIdsInCategory(supabase, "repas"),
+    recipeIdsWithTag(supabase, "repas"),
+  ]);
+  return new Set([...fromCategory, ...fromTag]);
+}
+
+/** Idées de repas (catégorie ou tag "Repas"), tirées au hasard. */
+export async function getMealSuggestions(limit: number): Promise<Recipe[]> {
+  return safeRecipes("idées repas", async () => {
+    const supabase = await createClient();
+    return pickRandomRecipes(supabase, await mealRecipeIds(supabase), limit);
+  });
+}
+
+/** Recettes portant un tag (ex : petit-déjeuner, goûter), tirées au hasard. */
+export async function getTagSuggestions(tagSlug: string, limit: number): Promise<Recipe[]> {
+  return safeRecipes(`tag ${tagSlug}`, async () => {
+    const supabase = await createClient();
+    return pickRandomRecipes(supabase, await recipeIdsWithTag(supabase, tagSlug), limit);
+  });
+}
+
+/** Recettes d'une catégorie (ex : boissons, produits ménagers), tirées au hasard. */
+export async function getCategorySuggestions(
+  categorySlug: string,
+  limit: number
+): Promise<Recipe[]> {
+  return safeRecipes(`catégorie ${categorySlug}`, async () => {
+    const supabase = await createClient();
+    return pickRandomRecipes(supabase, await recipeIdsInCategory(supabase, categorySlug), limit);
+  });
+}
+
+/**
+ * Recettes de saison : portent le tag de la saison ET sont des repas
+ * (pas de desserts, boissons ou produits ménagers).
+ */
+export async function getSeasonalMeals(seasonSlug: string, limit: number): Promise<Recipe[]> {
+  return safeRecipes(`saison ${seasonSlug}`, async () => {
+    const supabase = await createClient();
+    const [seasonIds, meals] = await Promise.all([
+      recipeIdsWithTag(supabase, seasonSlug),
+      mealRecipeIds(supabase),
+    ]);
+    return pickRandomRecipes(
+      supabase,
+      seasonIds.filter((id) => meals.has(id)),
+      limit
+    );
+  });
+}
+
+type LastEatenRow = RecipeRow & { last_eaten_at: string | null };
+
+/**
  * Recettes mangées le plus récemment (nécessite d'avoir coché
  * "mangée" au moins une fois dans la liste de la semaine).
  */
@@ -471,9 +559,7 @@ export async function getRecentlyEatenRecipes(limit: number): Promise<Recipe[]> 
 
   const { data: rows, error } = await supabase
     .from("recipes")
-    .select(
-      "id, title, slug, description, image_url, prep_time_minutes, cook_time_minutes, servings, difficulty, last_eaten_at"
-    )
+    .select(`${RECIPE_COLUMNS}, last_eaten_at`)
     .not("last_eaten_at", "is", null)
     .order("last_eaten_at", { ascending: false })
     .limit(limit);
@@ -488,7 +574,7 @@ export async function getRecentlyEatenRecipes(limit: number): Promise<Recipe[]> 
 }
 
 /**
- * Recettes jamais mangées, ou mangées il y a le plus longtemps —
+ * Recettes jamais mangées, ou mangées il y a le plus longtemps,
  * pour remettre en lumière les recettes qu'on oublie.
  */
 export async function getForgottenRecipes(limit: number): Promise<Recipe[]> {
@@ -496,9 +582,7 @@ export async function getForgottenRecipes(limit: number): Promise<Recipe[]> {
 
   const { data: rows, error } = await supabase
     .from("recipes")
-    .select(
-      "id, title, slug, description, image_url, prep_time_minutes, cook_time_minutes, servings, difficulty, last_eaten_at"
-    )
+    .select(`${RECIPE_COLUMNS}, last_eaten_at`)
     .order("last_eaten_at", { ascending: true, nullsFirst: true })
     .limit(limit);
 
@@ -509,6 +593,65 @@ export async function getForgottenRecipes(limit: number): Promise<Recipe[]> {
 
   const categoryByRecipeId = await getCategoryMap(supabase, rows.map((r) => r.id));
   return (rows as LastEatenRow[]).map((row) => mapRecipeRow(row, categoryByRecipeId));
+}
+
+// ============================================================
+// Recherche (tolérante aux fautes, par titre, ingrédient, tag...)
+// ============================================================
+
+/**
+ * Recherche avancée côté base de données (fonction SQL `search_recipes`,
+ * voir supabase/maj_3_recherche.sql) : insensible aux accents, aux
+ * majuscules, aux fautes de frappe, et qui regarde les titres, les
+ * ingrédients, les tags, les catégories et les descriptions.
+ * Renvoie les identifiants classés par pertinence, ou null si la
+ * fonction n'est pas (encore) installée.
+ */
+async function searchRecipeIds(
+  supabase: SupabaseServerClient,
+  term: string
+): Promise<string[] | null> {
+  const { data, error } = await supabase.rpc("search_recipes", { search_term: term });
+
+  if (error || !data) {
+    if (error) {
+      console.error("Recherche avancée indisponible, recherche simple utilisée :", error.message);
+    }
+    return null;
+  }
+
+  return (data as { result_id: string }[]).map((row) => row.result_id);
+}
+
+/**
+ * Recherche simple de secours (sans tolérance aux fautes) : titre,
+ * description et ingrédients. Utilisée uniquement tant que le script
+ * SQL de recherche avancée n'a pas été exécuté.
+ */
+async function fallbackSearchIds(
+  supabase: SupabaseServerClient,
+  term: string
+): Promise<string[]> {
+  const escaped = term.replace(/[%_,()*]/g, " ").trim();
+  if (!escaped) return [];
+
+  const [{ data: byRecipe }, { data: byIngredient }] = await Promise.all([
+    supabase
+      .from("recipes")
+      .select("id")
+      .or(`title.ilike.%${escaped}%,description.ilike.%${escaped}%`)
+      .limit(300),
+    supabase.from("ingredients").select("recipe_id").ilike("name", `%${escaped}%`).limit(300),
+  ]);
+
+  const ids = new Set<string>();
+  for (const row of byRecipe ?? []) ids.add(row.id as string);
+  for (const row of byIngredient ?? []) ids.add(row.recipe_id as string);
+  return Array.from(ids);
+}
+
+async function rankedSearchIds(supabase: SupabaseServerClient, term: string): Promise<string[]> {
+  return (await searchRecipeIds(supabase, term)) ?? (await fallbackSearchIds(supabase, term));
 }
 
 export interface PaginatedRecipes {
@@ -524,7 +667,8 @@ export interface PaginatedRecipes {
  * `pageSize` recettes pour la page demandée, plus le nombre total
  * de recettes correspondant aux filtres (pour afficher "page 2/8").
  * Utilisée par le catalogue, qui doit rester rapide même avec
- * beaucoup de recettes.
+ * beaucoup de recettes. Avec une recherche, les résultats sont
+ * classés par pertinence.
  */
 export async function getRecipesPaginated(filters?: {
   search?: string;
@@ -536,37 +680,41 @@ export async function getRecipesPaginated(filters?: {
   const supabase = await createClient();
   const page = Math.max(1, filters?.page ?? 1);
   const pageSize = filters?.pageSize ?? 24;
-
-  let recipeIdFilter: string[] | null = null;
-  if (filters?.categorySlug) {
-    const { data: links, error: linksError } = await supabase
-      .from("recipe_categories")
-      .select("recipe_id, categories!inner ( slug )")
-      .eq("categories.slug", filters.categorySlug);
-
-    if (linksError) {
-      console.error("Erreur lors du filtrage par catégorie :", linksError.message);
-      return { recipes: [], total: 0, page: 1, pageSize, totalPages: 1 };
-    }
-
-    recipeIdFilter = (links ?? []).map((link) => link.recipe_id);
-    if (recipeIdFilter.length === 0) {
-      return { recipes: [], total: 0, page: 1, pageSize, totalPages: 1 };
-    }
-  }
-
-  let query = supabase
-    .from("recipes")
-    .select(
-      "id, title, slug, description, image_url, prep_time_minutes, cook_time_minutes, servings, difficulty",
-      { count: "exact" }
-    );
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
+  const empty: PaginatedRecipes = { recipes: [], total: 0, page: 1, pageSize, totalPages: 1 };
 
   const term = filters?.search?.trim();
+
+  // --- Avec une recherche : résultats classés par pertinence ---
   if (term) {
-    const escaped = term.replace(/[%_]/g, "");
-    query = query.or(`title.ilike.%${escaped}%,description.ilike.%${escaped}%`);
+    let ids = await rankedSearchIds(supabase, term);
+
+    if (filters?.categorySlug) {
+      const inCategory = new Set(await recipeIdsInCategory(supabase, filters.categorySlug));
+      ids = ids.filter((id) => inCategory.has(id));
+    }
+
+    const total = ids.length;
+    if (total === 0) return empty;
+
+    return {
+      recipes: await fetchRecipesInOrder(supabase, ids.slice(from, to + 1)),
+      total,
+      page,
+      pageSize,
+      totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    };
   }
+
+  // --- Sans recherche : liste classique, triée ---
+  let recipeIdFilter: string[] | null = null;
+  if (filters?.categorySlug) {
+    recipeIdFilter = await recipeIdsInCategory(supabase, filters.categorySlug);
+    if (recipeIdFilter.length === 0) return empty;
+  }
+
+  let query = supabase.from("recipes").select(RECIPE_COLUMNS, { count: "exact" });
 
   if (recipeIdFilter) {
     query = query.in("id", recipeIdFilter);
@@ -578,45 +726,16 @@ export async function getRecipesPaginated(filters?: {
       ? query.order("title", { ascending: true })
       : query.order("created_at", { ascending: sort === "oldest" });
 
-  const from = (page - 1) * pageSize;
-  const to = from + pageSize - 1;
-
   const { data: recipeRows, error: recipesError, count } = await query.range(from, to);
 
   if (recipesError) {
     console.error("Erreur lors de la récupération des recettes :", recipesError.message);
-    return { recipes: [], total: 0, page: 1, pageSize, totalPages: 1 };
+    return empty;
   }
 
-  const { data: categoryLinks } = await supabase
-    .from("recipe_categories")
-    .select("recipe_id, categories ( name )");
-
-  const categoryByRecipeId = new Map<string, string>();
-  for (const link of (categoryLinks as CategoryLinkRow[] | null) ?? []) {
-    const categoryEntry = Array.isArray(link.categories) ? link.categories[0] : link.categories;
-    if (categoryEntry?.name) {
-      categoryByRecipeId.set(link.recipe_id, categoryEntry.name);
-    }
-  }
-
-  const recipes = ((recipeRows as RecipeRow[]) ?? []).map((row) => {
-    const category = categoryByRecipeId.get(row.id) ?? "Plats";
-    return {
-      id: row.id,
-      title: row.title,
-      slug: row.slug,
-      description: row.description ?? "",
-      imageUrl: row.image_url ?? null,
-      prepTimeMinutes: row.prep_time_minutes ?? 0,
-      cookTimeMinutes: row.cook_time_minutes ?? 0,
-      servings: row.servings ?? 1,
-      difficulty: row.difficulty ?? "facile",
-      category,
-      accentColor: categoryAccent[category] ?? "kiwi",
-    };
-  });
-
+  const rows = (recipeRows as RecipeRow[]) ?? [];
+  const categoryByRecipeId = await getCategoryMap(supabase, rows.map((row) => row.id));
+  const recipes = rows.map((row) => mapRecipeRow(row, categoryByRecipeId));
   const total = count ?? recipes.length;
 
   return {
@@ -628,6 +747,11 @@ export async function getRecipesPaginated(filters?: {
   };
 }
 
+/**
+ * Liste complète (sans pagination), utilisée par l'administration.
+ * Avec une recherche, la même recherche tolérante aux fautes que sur
+ * le site est utilisée (limitée aux 150 meilleurs résultats).
+ */
 export async function getRecipes(filters?: {
   search?: string;
   categorySlug?: string;
@@ -635,35 +759,23 @@ export async function getRecipes(filters?: {
 }): Promise<Recipe[]> {
   const supabase = await createClient();
 
-  // Si un filtre de catégorie est demandé, on récupère d'abord les
-  // identifiants des recettes qui appartiennent à cette catégorie.
   let recipeIdFilter: string[] | null = null;
-  if (filters?.categorySlug) {
-    const { data: links, error: linksError } = await supabase
-      .from("recipe_categories")
-      .select("recipe_id, categories!inner ( slug )")
-      .eq("categories.slug", filters.categorySlug);
-
-    if (linksError) {
-      console.error("Erreur lors du filtrage par catégorie :", linksError.message);
-      return [];
-    }
-
-    recipeIdFilter = (links ?? []).map((link) => link.recipe_id);
-    if (recipeIdFilter.length === 0) return [];
-  }
-
-  let query = supabase
-    .from("recipes")
-    .select(
-      "id, title, slug, description, image_url, prep_time_minutes, cook_time_minutes, servings, difficulty"
-    );
 
   const term = filters?.search?.trim();
   if (term) {
-    const escaped = term.replace(/[%_]/g, "");
-    query = query.or(`title.ilike.%${escaped}%,description.ilike.%${escaped}%`);
+    recipeIdFilter = (await rankedSearchIds(supabase, term)).slice(0, 150);
+    if (recipeIdFilter.length === 0) return [];
   }
+
+  if (filters?.categorySlug) {
+    const inCategory = new Set(await recipeIdsInCategory(supabase, filters.categorySlug));
+    recipeIdFilter = recipeIdFilter
+      ? recipeIdFilter.filter((id) => inCategory.has(id))
+      : Array.from(inCategory);
+    if (recipeIdFilter.length === 0) return [];
+  }
+
+  let query = supabase.from("recipes").select(RECIPE_COLUMNS);
 
   if (recipeIdFilter) {
     query = query.in("id", recipeIdFilter);
@@ -680,40 +792,7 @@ export async function getRecipes(filters?: {
     return [];
   }
 
-  const { data: categoryLinks, error: categoriesError } = await supabase
-    .from("recipe_categories")
-    .select("recipe_id, categories ( name )");
-
-  if (categoriesError) {
-    console.error("Erreur lors de la récupération des catégories :", categoriesError.message);
-  }
-
-  // On construit une correspondance recipe_id -> nom de catégorie
-  const categoryByRecipeId = new Map<string, string>();
-  for (const link of (categoryLinks as CategoryLinkRow[] | null) ?? []) {
-    const categoryEntry = Array.isArray(link.categories)
-      ? link.categories[0]
-      : link.categories;
-    if (categoryEntry?.name) {
-      categoryByRecipeId.set(link.recipe_id, categoryEntry.name);
-    }
-  }
-
-  return ((recipeRows as RecipeRow[]) ?? []).map((row) => {
-    const category = categoryByRecipeId.get(row.id) ?? "Plats";
-
-    return {
-      id: row.id,
-      title: row.title,
-      slug: row.slug,
-      description: row.description ?? "",
-      imageUrl: row.image_url ?? null,
-      prepTimeMinutes: row.prep_time_minutes ?? 0,
-      cookTimeMinutes: row.cook_time_minutes ?? 0,
-      servings: row.servings ?? 1,
-      difficulty: row.difficulty ?? "facile",
-      category,
-      accentColor: categoryAccent[category] ?? "kiwi",
-    };
-  });
+  const rows = (recipeRows as RecipeRow[]) ?? [];
+  const categoryByRecipeId = await getCategoryMap(supabase, rows.map((row) => row.id));
+  return rows.map((row) => mapRecipeRow(row, categoryByRecipeId));
 }

@@ -1,6 +1,9 @@
 export interface TimeContext {
   slug: string;
+  /** Texte à utiliser dans une phrase : "le petit-déjeuner" */
   label: string;
+  /** Texte à utiliser dans un titre : "Petit-déjeuner" */
+  title: string;
 }
 
 /**
@@ -16,10 +19,12 @@ export function getMealPeriod(): TimeContext {
     }).format(new Date())
   );
 
-  if (hour >= 5 && hour < 11) return { slug: "petit-dejeuner", label: "le petit-déjeuner" };
-  if (hour >= 11 && hour < 15) return { slug: "dejeuner", label: "le déjeuner" };
-  if (hour >= 15 && hour < 18) return { slug: "gouter", label: "le goûter" };
-  return { slug: "diner", label: "le dîner" };
+  if (hour >= 5 && hour < 11) {
+    return { slug: "petit-dejeuner", label: "le petit-déjeuner", title: "Petit-déjeuner" };
+  }
+  if (hour >= 15 && hour < 18) return { slug: "gouter", label: "le goûter", title: "Goûter" };
+  // Déjeuner et dîner sont fusionnés : un seul moment "Repas".
+  return { slug: "repas", label: "le repas", title: "Repas" };
 }
 
 /**
@@ -33,8 +38,8 @@ export function getCurrentSeason(): TimeContext {
     }).format(new Date())
   );
 
-  if (month === 12 || month <= 2) return { slug: "hiver", label: "l'hiver" };
-  if (month <= 5) return { slug: "printemps", label: "le printemps" };
-  if (month <= 8) return { slug: "ete", label: "l'été" };
-  return { slug: "automne", label: "l'automne" };
+  if (month === 12 || month <= 2) return { slug: "hiver", label: "l'hiver", title: "Hiver" };
+  if (month <= 5) return { slug: "printemps", label: "le printemps", title: "Printemps" };
+  if (month <= 8) return { slug: "ete", label: "l'été", title: "Été" };
+  return { slug: "automne", label: "l'automne", title: "Automne" };
 }

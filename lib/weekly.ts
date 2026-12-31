@@ -10,7 +10,20 @@ export interface WeeklyEntry {
   isCooked: boolean;
   isEaten: boolean;
   hasLeftovers: boolean;
+  /** Lien vers une recette externe (site web, réseau social...) */
+  linkUrl: string | null;
+  description: string | null;
+  /** 1 = lundi ... 7 = dimanche, null = pas de jour précis */
+  dayOfWeek: number | null;
 }
+
+type ExtrasRow = {
+  weekly_id: string;
+  link_url: string | null;
+  image_url: string | null;
+  description: string | null;
+  day_of_week: number | null;
+};
 
 type WeeklyRow = {
   id: string;
@@ -42,20 +55,48 @@ export async function getWeeklyList(): Promise<WeeklyEntry[]> {
     return [];
   }
 
-  return ((data as WeeklyRow[]) ?? []).map((row) => {
+  // Informations optionnelles (lien, photo, description, jour). Si la table
+  // n'existe pas encore (script SQL pas exécuté), on affiche la liste sans.
+  const extrasById = new Map<string, ExtrasRow>();
+  const { data: extras, error: extrasError } = await supabase
+    .from("weekly_entry_extras")
+    .select("weekly_id, link_url, image_url, description, day_of_week");
+  if (extrasError) {
+    console.error("Informations complémentaires de la semaine indisponibles :", extrasError.message);
+  }
+  for (const row of (extras as ExtrasRow[] | null) ?? []) {
+    extrasById.set(row.weekly_id, row);
+  }
+
+  const entries = ((data as WeeklyRow[]) ?? []).map((row) => {
     const recipe = Array.isArray(row.recipes) ? row.recipes[0] : row.recipes;
+    const extra = extrasById.get(row.id);
     return {
       id: row.id,
       recipeId: row.recipe_id,
       title: recipe?.title ?? row.custom_title ?? "Sans titre",
       slug: recipe?.slug ?? null,
-      imageUrl: recipe?.image_url ?? null,
+      imageUrl: recipe?.image_url ?? extra?.image_url ?? null,
       isCustom: !row.recipe_id,
       isCooked: row.is_cooked,
       isEaten: row.is_eaten,
       hasLeftovers: row.has_leftovers,
+      linkUrl: extra?.link_url ?? null,
+      description: extra?.description ?? null,
+      dayOfWeek: extra?.day_of_week ?? null,
     };
   });
+
+  // Triées par jour de la semaine (celles sans jour à la fin), puis par
+  // ordre d'ajout (la requête est déjà triée par date d'ajout).
+  return entries
+    .map((entry, index) => ({ entry, index }))
+    .sort((a, b) => {
+      const dayA = a.entry.dayOfWeek ?? 99;
+      const dayB = b.entry.dayOfWeek ?? 99;
+      return dayA - dayB || a.index - b.index;
+    })
+    .map(({ entry }) => entry);
 }
 
 /**

@@ -119,7 +119,7 @@ respectant exactement cette forme :
   "cookTimeMinutes": number (0 si inconnu),
   "servings": number (4 si inconnu),
   "difficulty": "facile" | "moyen" | "difficile" (déduis-le si non précisé),
-  "categoryName": string ou null (une valeur parmi "Entrées", "Plats", "Desserts", ou null si incertain),
+  "categoryName": string ou null (une valeur parmi "Entrées", "Repas", "Desserts", "Boissons", "Produits ménagers", ou null si incertain ; "Repas" pour tout plat principal ou repas complet ; "Produits ménagers" pour les recettes de produits d'entretien maison),
   "sections": [
     {
       "title": string (laisse une chaîne vide "" si la recette n'a qu'une seule partie ;

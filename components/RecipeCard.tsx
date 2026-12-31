@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Clock, Soup, ChefHat, Cake, Salad } from "lucide-react";
+import { Clock, Soup, ChefHat, Cake, Salad, UtensilsCrossed, CupSoda, SprayCan } from "lucide-react";
 import type { Recipe } from "@/types/recipe";
 
 export const accentBg: Record<Recipe["accentColor"], string> = {
@@ -22,11 +22,14 @@ export const accentIconColor: Record<Recipe["accentColor"], string> = {
   honey: "text-cream",
 };
 
-const categoryIcon: Record<string, React.ComponentType<{ className?: string }>> = {
+export const categoryIcon: Record<string, React.ComponentType<{ className?: string }>> = {
   Entrées: Soup,
   Plats: ChefHat,
   Desserts: Cake,
   Rapide: Salad,
+  Repas: UtensilsCrossed,
+  Boissons: CupSoda,
+  "Produits ménagers": SprayCan,
 };
 
 export function RecipeCard({ recipe }: { recipe: Recipe }) {
