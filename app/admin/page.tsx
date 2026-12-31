@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { Search } from "lucide-react";
+import { Search, LogOut } from "lucide-react";
+import { createClient } from "@/lib/supabase/server";
 import { getRecipes } from "@/lib/recipes";
 import { signOut, deleteRecipe } from "@/app/admin/actions";
 import { ConfirmDeleteButton } from "@/components/ConfirmDeleteButton";
@@ -16,21 +17,41 @@ export default async function AdminPage({
   searchParams: Promise<{ q?: string; sort?: "recent" | "oldest" | "alpha"; error?: string }>;
 }) {
   const { q, sort, error } = await searchParams;
-  const recipes = await getRecipes({ search: q, sort: sort ?? "recent" });
+  const supabase = await createClient();
+  const [recipes, { data: userData }] = await Promise.all([
+    getRecipes({ search: q, sort: sort ?? "recent" }),
+    supabase.auth.getUser(),
+  ]);
+  const email = userData.user?.email ?? "";
 
   return (
     <main className="max-w-3xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
       <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 mb-8">
         <h1 className="font-display text-2xl text-papaya">miam admin</h1>
-        <div className="flex items-center gap-4 text-sm text-foreground">
-          <Link href="/">Voir le site</Link>
-          <form action={signOut}>
-            <button type="submit" className="text-muted">
-              Se déconnecter
-            </button>
-          </form>
-        </div>
+        <Link href="/" className="text-sm text-foreground">
+          Voir le site
+        </Link>
       </header>
+
+      {/* Profil */}
+      <section className="bg-surface rounded-2xl p-4 sm:p-5 mb-6 flex flex-wrap items-center gap-4">
+        <div className="w-12 h-12 rounded-full bg-papaya text-white font-heading font-bold text-lg flex items-center justify-center shrink-0">
+          {email.charAt(0).toUpperCase() || "?"}
+        </div>
+        <div className="flex-1 min-w-0">
+          <p className="text-xs text-muted">Connecté en tant que</p>
+          <p className="font-heading font-bold text-sm text-foreground break-all">{email}</p>
+        </div>
+        <form action={signOut}>
+          <button
+            type="submit"
+            className="inline-flex items-center gap-1.5 h-10 px-4 rounded-full bg-cream text-foreground text-sm font-heading font-bold"
+          >
+            <LogOut className="w-4 h-4" />
+            Se déconnecter
+          </button>
+        </form>
+      </section>
 
       {error && (
         <p className="text-sm text-papaya mb-4">
